@@ -50,6 +50,16 @@ In the desktop app: click + next to the prompt box, then Plugins, Add marketplac
 
 **Recommended: a global macOS shortcut.** macOS handles the key itself, so the terminal never sees a keystroke and macOS Zoom does not jump to the prompt.
 
+From a clone of this repository, run:
+
+```sh
+./setup-macos.sh
+```
+
+It builds and signs the shortcut on your Mac, opens it so you can click **Add Shortcut**, and binds Option+` to it (`HOTKEY='^~r' ./setup-macos.sh` picks another key). Then turn on Shortcuts → Settings → Advanced → **Allow Running Scripts**.
+
+To set it up by hand instead:
+
 1. Shortcuts app → Settings → Advanced → turn on **Allow Running Scripts**.
 2. New shortcut named "Claude Read Aloud" with one **Run Shell Script** action:
    ```sh
