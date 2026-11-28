@@ -46,30 +46,9 @@ claude plugin install read-aloud --marketplace sujitv19196/claude-code-read-alou
 
 In the desktop app: click + next to the prompt box, then Plugins, Add marketplace with `sujitv19196/claude-code-read-aloud-mod`, then Add plugin.
 
-## Setting up Option+~
+## Option+~ setup
 
-**Recommended: a global macOS shortcut.** macOS handles the key itself, so the terminal never sees a keystroke and macOS Zoom does not jump to the prompt.
-
-From a clone of this repository, run:
-
-```sh
-./setup-macos.sh
-```
-
-It builds and signs the shortcut on your Mac, opens it so you can click **Add Shortcut**, and binds Option+` to it (`HOTKEY='^~r' ./setup-macos.sh` picks another key). Then turn on Shortcuts → Settings → Advanced → **Allow Running Scripts**.
-
-To set it up by hand instead:
-
-1. Shortcuts app → Settings → Advanced → turn on **Allow Running Scripts**.
-2. New shortcut named "Claude Read Aloud" with one **Run Shell Script** action:
-   ```sh
-   mkdir -p "$HOME/.claude/read-aloud" && date +%s > "$HOME/.claude/read-aloud/trigger"
-   ```
-3. Shortcut details (ⓘ) → **Add Keyboard Shortcut** → press Option+` (the ~ key).
-
-The mod watches that file and reads aloud in the Claude Code session you used last.
-
-**Alternative: a terminal key.** Bind `"meta+r": "app:cycleDiffBase"` in the `Global` context of `~/.claude/keybindings.json`, and in iTerm2 (Settings → Profiles → Keys → Key Mappings) map Option+` and Option+~ to "Send Hex Code" `0x1b 0x72`. This works without the Shortcuts app, but the keystroke reaches the terminal, so Zoom follows the cursor.
+Nothing to set up on macOS with Xcode or its command line tools (`xcode-select --install`). On first use the mod builds a small helper (`helper/hotkey.swift`, with `swiftc`) into `~/.claude/read-aloud/bin/` and runs it for the session's life. It holds Option+~ (and Option+`) as a global macOS hotkey, so macOS takes the key before the terminal sees it: no keystroke reaches the terminal and macOS Zoom does not jump to the prompt. It needs no Accessibility permission. With several sessions open, the one you used last reads. Turn it off with the "Global Option+~ hotkey" setting in `/config`.
 
 ## License
 

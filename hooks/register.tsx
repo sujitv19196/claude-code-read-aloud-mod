@@ -87,6 +87,7 @@ const cfg = {
   rate: 0,
   readCode: false,
   announceNotifications: false,
+  globalHotkey: true,
   announcePermissions: false,
   announceQuestions: false,
   announceTools: false,
@@ -249,9 +250,10 @@ function readScreen($: EngineInterface) {
   speak($, vis.map(i => `${i.kind}. ${i.text}`).join('\n'))
 }
 
-// A global macOS shortcut (Shortcuts app, Option+\`) writes ~/.claude/read-aloud/trigger. macOS
-// handles that key before the terminal sees it, so Zoom has no keystroke to follow. Every session
-// polls the file; only the session the person last used (named in .../active) answers.
+// Option+` / Option+~ is a global macOS hotkey held by helper/hotkey.swift, which the mod builds on
+// first use and runs for the session's life. macOS takes the key before the terminal sees it, so
+// Zoom has no keystroke to follow. The helper writes ~/.claude/read-aloud/trigger; every session
+// polls the file, and only the session the person last used (named in .../active) answers.
 const ext: { home: string; mine: string; seen: number; tick: { cancel: () => void } | undefined } = {
   home: '',
   mine: '',
@@ -280,6 +282,37 @@ async function pollTrigger($: EngineInterface) {
   await toggle($)
 }
 
+async function buildHelper($: EngineInterface): Promise<string | undefined> {
+  const src = `${$.plugin.root}/helper/hotkey.swift`
+  const dir = `${ext.home}/.claude/read-aloud/bin`
+  const bin = `${dir}/hotkey`
+  const srcAt = (await $.fs.stat(src).catch(() => undefined))?.mtimeMs
+  if (srcAt === undefined) return undefined
+  const binAt = (await $.fs.stat(bin).catch(() => undefined))?.mtimeMs ?? 0
+  if (binAt >= srcAt) return bin
+  const tmp = `${bin}.${ext.mine}.tmp`
+  try {
+    await $.process.run(['mkdir', '-p', dir])
+    const built = await $.process.run(['swiftc', '-O', src, '-o', tmp], { timeoutMs: 300000 })
+    if (built.exitCode !== 0) throw new Error(built.stderr.slice(0, 200))
+    await $.process.run(['mv', '-f', tmp, bin])
+    return bin
+  } catch {
+    $.ui.toast('read-aloud: could not build the Option+~ hotkey helper (needs Xcode command line tools: xcode-select --install)')
+    return undefined
+  }
+}
+
+async function startHotkey($: EngineInterface) {
+  const bin = await buildHelper($)
+  if (!bin) return
+  const child = $.process.spawn({ argv: [bin, `${ext.home}/.claude/read-aloud/trigger`] })
+  // The loop is the helper's life: it ends with the session or when the mod reloads.
+  for await (const _piece of child) {
+    // status lines only ("registered", "busy", "pressed"); presses arrive through the trigger file
+  }
+}
+
 async function startTriggerWatch($: EngineInterface) {
   ext.home = (await $.env.get('HOME')) ?? ''
   ext.mine = await $.session.id()
@@ -290,6 +323,7 @@ async function startTriggerWatch($: EngineInterface) {
   ext.tick = $.clock.every(POLL_MS, () => {
     void pollTrigger($)
   })
+  if (cfg.globalHotkey) void startHotkey($).catch(() => undefined)
 }
 
 async function toggleAuto($: EngineInterface) {
@@ -397,6 +431,7 @@ export const register: Register = (on, options) => {
   cfg.announcePermissions = options.announcePermissions === true
   cfg.announceQuestions = options.announceQuestions === true
   cfg.announceNotifications = options.announceNotifications === true
+  cfg.globalHotkey = options.globalHotkey !== false
   cfg.announceTools = options.announceTools === true
   cfg.autoReadReplies = options.autoReadReplies === true
 

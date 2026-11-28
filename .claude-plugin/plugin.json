@@ -51,6 +51,12 @@
       "title": "Announce notifications",
       "description": "Speak Claude Code notifications (e.g. waiting for input).",
       "default": false
+    },
+    "globalHotkey": {
+      "type": "boolean",
+      "title": "Global Option+~ hotkey",
+      "description": "macOS: hold Option+~ (and Option+`) system-wide with a small helper the mod builds with swiftc, so the terminal never sees the key.",
+      "default": true
     }
   },
   "license": "MIT",
