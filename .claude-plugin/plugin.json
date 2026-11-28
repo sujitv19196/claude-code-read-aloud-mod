@@ -1,0 +1,61 @@
+{
+  "name": "read-aloud",
+  "version": "0.1.0",
+  "description": "Keeps the normal Claude Code UI and reads any part of it aloud on demand: replies, tool calls, results, notices, questions, permission prompts and mouse selections.",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "voice": {
+      "type": "string",
+      "title": "Voice",
+      "description": "Override voice (exact macOS voice name). Empty follows macOS Spoken Content's system voice.",
+      "default": ""
+    },
+    "rate": {
+      "type": "number",
+      "title": "Speech rate",
+      "description": "Override words per minute. 0 follows macOS Spoken Content's speaking rate.",
+      "default": 0
+    },
+    "autoReadReplies": {
+      "type": "boolean",
+      "title": "Auto-read replies",
+      "description": "Speak Claude's reply when a turn finishes.",
+      "default": false
+    },
+    "announcePermissions": {
+      "type": "boolean",
+      "title": "Announce permission prompts",
+      "description": "Speak which tool and command needs approval.",
+      "default": false
+    },
+    "announceQuestions": {
+      "type": "boolean",
+      "title": "Announce questions",
+      "description": "Speak AskUserQuestion questions and their options.",
+      "default": false
+    },
+    "announceTools": {
+      "type": "boolean",
+      "title": "Announce tool calls",
+      "description": "Speak each tool call as it starts (chatty).",
+      "default": false
+    },
+    "readCode": {
+      "type": "boolean",
+      "title": "Read code blocks",
+      "description": "Read code blocks verbatim instead of saying 'code block omitted'.",
+      "default": false
+    },
+    "announceNotifications": {
+      "type": "boolean",
+      "title": "Announce notifications",
+      "description": "Speak Claude Code notifications (e.g. waiting for input).",
+      "default": false
+    }
+  },
+  "license": "MIT",
+  "author": {
+    "name": "sujitv19196"
+  },
+  "repository": "https://github.com/sujitv19196/claude-code-read-aloud-mod"
+}

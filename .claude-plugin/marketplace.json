@@ -1,0 +1,13 @@
+{
+  "name": "claude-code-read-aloud-mod",
+  "owner": {
+    "name": "sujitv19196"
+  },
+  "plugins": [
+    {
+      "name": "read-aloud",
+      "source": "./"
+    }
+  ],
+  "description": "read-aloud: on-demand text-to-speech for Claude Code"
+}
