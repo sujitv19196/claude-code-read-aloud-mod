@@ -115,6 +115,10 @@ function clean(text: string): string {
 }
 
 function stop($: EngineInterface) {
+  if (mem.current && hs.ready && hs.speakingId >= 0) {
+    hs.speakingId = -1
+    void $.fs.write(hs.reqPath, JSON.stringify({ id: ++hs.nextId, stop: true })).catch(() => undefined)
+  }
   mem.current?.abort()
   mem.current = undefined
   void update($, speaking, () => false)
@@ -123,7 +127,16 @@ function stop($: EngineInterface) {
 // The voice and rate macOS uses for Spoken Content (System Settings → Accessibility →
 // Spoken Content), read fresh at most every 5 s so a change there is picked up.
 type SystemSpeech = { voice?: string; rate?: number }
-const sys: { at: number; value: SystemSpeech } = { at: -Infinity, value: {} }
+const sys: { loaded: boolean; value: SystemSpeech } = { loaded: false, value: {} }
+const NS_DEFAULT_WPM = 175 // NSSpeechSynthesizer's own rate when none is set
+
+// The helper process (helper/hotkey.swift): holds Option+~ and speaks with a voice it keeps loaded.
+const hs: { ready: boolean; reqPath: string; nextId: number; speakingId: number } = {
+  ready: false,
+  reqPath: '',
+  nextId: 0,
+  speakingId: -1,
+}
 
 function parseSpeechPrefs(out: string): SystemSpeech {
   const name = /SelectedVoiceName = (?:"((?:[^"\\]|\\.)*)"|([^;\n]+));/.exec(out)
@@ -141,23 +154,49 @@ function parseSpeechPrefs(out: string): SystemSpeech {
   return { voice, rate }
 }
 
+// Read once, when the session starts: the voice and rate of macOS Spoken Content.
 async function systemSpeech($: EngineInterface): Promise<SystemSpeech> {
-  const now = await $.clock.now()
-  if (now - sys.at < 5000) return sys.value
+  if (sys.loaded) return sys.value
+  sys.loaded = true
   try {
     const r = await $.process.run(['defaults', 'read', 'com.apple.speech.voice.prefs'], { timeoutMs: 5000 })
     if (r.exitCode === 0) sys.value = parseSpeechPrefs(r.stdout)
   } catch {
     // not macOS, or defaults unavailable: keep the synthesizer's own default
   }
-  sys.at = now
   return sys.value
+}
+
+async function helperRequest($: EngineInterface, req: Record<string, unknown>) {
+  await $.fs.write(hs.reqPath, JSON.stringify(req)).catch(() => undefined)
+}
+
+async function speakViaHelper($: EngineInterface, text: string) {
+  const os = await systemSpeech($)
+  const mult = await read($, speed)
+  const base = cfg.rate || os.rate || NS_DEFAULT_WPM
+  const id = ++hs.nextId
+  hs.speakingId = id
+  await helperRequest($, { id, text, rate: Math.round(base * mult), voice: cfg.voice ?? null })
+}
+
+function helperDone($: EngineInterface, id: number) {
+  if (id !== hs.speakingId) return
+  hs.speakingId = -1
+  mem.current = undefined
+  void update($, speaking, () => false)
 }
 
 function speak($: EngineInterface, raw: string) {
   const text = clean(raw)
   stop($)
   if (!text) return
+  if (hs.ready) {
+    mem.current = new AbortController() // marks "speaking" for toggle; the helper says when it is done
+    void update($, speaking, () => true)
+    void speakViaHelper($, text)
+    return
+  }
   const ac = new AbortController()
   mem.current = ac
   void update($, speaking, () => true)
@@ -254,13 +293,14 @@ function readScreen($: EngineInterface) {
 // first use and runs for the session's life. macOS takes the key before the terminal sees it, so
 // Zoom has no keystroke to follow. The helper writes ~/.claude/read-aloud/trigger; every session
 // polls the file, and only the session the person last used (named in .../active) answers.
-const ext: { home: string; mine: string; seen: number; tick: { cancel: () => void } | undefined } = {
+const ext: { home: string; mine: string; seen: number; lastPress: number; tick: { cancel: () => void } | undefined } = {
   home: '',
   mine: '',
   seen: 0,
+  lastPress: 0,
   tick: undefined,
 }
-const POLL_MS = 250
+const POLL_MS = 150
 
 async function claimActive($: EngineInterface) {
   if (!ext.home || !ext.mine) return
@@ -272,14 +312,31 @@ async function triggerMtime($: EngineInterface): Promise<number> {
   return st?.mtimeMs ?? 0
 }
 
+// One press can arrive twice (this session's helper prints it, and the trigger file changes):
+// each press carries its time, and a time already handled is ignored.
+async function handlePress($: EngineInterface, at: number) {
+  if (!(at > ext.lastPress)) return
+  ext.lastPress = at
+  const owner = await $.fs.read(`${ext.home}/.claude/read-aloud/active`).catch(() => '')
+  if (typeof owner === 'string' && owner.trim() && owner.trim() !== ext.mine) return
+  await toggle($)
+}
+
 async function pollTrigger($: EngineInterface) {
   if (!ext.home) return
   const at = await triggerMtime($)
   if (at <= ext.seen) return
   ext.seen = at
-  const owner = await $.fs.read(`${ext.home}/.claude/read-aloud/active`).catch(() => '')
-  if (typeof owner === 'string' && owner.trim() && owner.trim() !== ext.mine) return
-  await toggle($)
+  const text = await $.fs.read(`${ext.home}/.claude/read-aloud/trigger`).catch(() => '')
+  const pressedAt = Number(String(text).trim())
+  if (pressedAt > 0) await handlePress($, pressedAt)
+}
+
+function helperLine($: EngineInterface, line: string) {
+  const [word, arg] = line.trim().split(/\s+/)
+  if (word === 'registered' || word === 'busy') hs.ready = true
+  else if (word === 'pressed') void handlePress($, Number(arg))
+  else if (word === 'done') helperDone($, Number(arg))
 }
 
 async function buildHelper($: EngineInterface): Promise<string | undefined> {
@@ -306,10 +363,20 @@ async function buildHelper($: EngineInterface): Promise<string | undefined> {
 async function startHotkey($: EngineInterface) {
   const bin = await buildHelper($)
   if (!bin) return
-  const child = $.process.spawn({ argv: [bin, `${ext.home}/.claude/read-aloud/trigger`] })
+  hs.reqPath = `${ext.home}/.claude/read-aloud/speak/${ext.mine}.json`
+  const child = $.process.spawn({ argv: [bin, `${ext.home}/.claude/read-aloud/trigger`, hs.reqPath] })
   // The loop is the helper's life: it ends with the session or when the mod reloads.
-  for await (const _piece of child) {
-    // status lines only ("registered", "busy", "pressed"); presses arrive through the trigger file
+  let pending = ''
+  try {
+    for await (const piece of child) {
+      if (!('text' in piece) || piece.stream !== 'stdout') continue
+      pending += piece.text
+      const lines = pending.split('\n')
+      pending = lines.pop() ?? ''
+      for (const line of lines) helperLine($, line)
+    }
+  } finally {
+    hs.ready = false
   }
 }
 
@@ -318,6 +385,7 @@ async function startTriggerWatch($: EngineInterface) {
   ext.mine = await $.session.id()
   if (!ext.home) return
   ext.seen = await triggerMtime($)
+  void systemSpeech($) // read the Spoken Content voice and rate once, now
   await claimActive($)
   ext.tick?.cancel()
   ext.tick = $.clock.every(POLL_MS, () => {
