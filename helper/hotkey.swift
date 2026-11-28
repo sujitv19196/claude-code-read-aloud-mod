@@ -1,6 +1,6 @@
 // Global Option+` / Option+~ hotkey and low-latency speech for the read-aloud mod (macOS).
 //
-// Usage: hotkey <trigger file> <request file>
+// Usage: hotkey <trigger file> <request file> [--no-hotkey]
 //
 // Hotkey: registered with Carbon's RegisterEventHotKey, so macOS takes the key before
 // any app sees it: the terminal gets no keystroke and macOS Zoom does not jump to the
@@ -133,13 +133,14 @@ if let attrs = try? FileManager.default.attributesOfItem(atPath: requestPath) {
   lastRequestAt = attrs[.modificationDate] as? Date
 }
 
-var isHeld = register()
-emit(isHeld ? "registered" : "busy")
+let wantsHotkey = !args.contains("--no-hotkey")
+var isHeld = wantsHotkey && register()
+emit(wantsHotkey ? (isHeld ? "registered" : "busy") : "ready")
 
 Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in readRequest() }
 Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
   if getppid() != parent { exit(0) } // the session is gone
-  if !isHeld, register() {
+  if wantsHotkey, !isHeld, register() {
     isHeld = true
     emit("registered")
   }

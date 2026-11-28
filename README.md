@@ -1,6 +1,8 @@
 # read-aloud
 
-Keeps the normal Claude Code interface and adds a reader that speaks any part of it aloud (macOS `say`).
+An accessibility tool for Claude Code: it keeps the normal interface and adds a screen reader you control, so any part of it can be read aloud on demand. It is for people who prefer to listen, have low vision, or use macOS Zoom, as an alternative to Claude Code's built-in screen reader mode, which changes the whole interface.
+
+**macOS only.** It speaks with your macOS Spoken Content voice and rate (System Settings → Accessibility → Spoken Content), and its Option+~ hotkey is a macOS global hotkey. It needs Xcode or the Xcode command line tools (`xcode-select --install`) to build its small helper on first use.
 
 ## Option+~
 
@@ -48,7 +50,7 @@ In the desktop app: click + next to the prompt box, then Plugins, Add marketplac
 
 ## Option+~ setup
 
-Nothing to set up on macOS with Xcode or its command line tools (`xcode-select --install`). On first use the mod builds a small helper (`helper/hotkey.swift`, with `swiftc`) into `~/.claude/read-aloud/bin/` and runs it for the session's life. It holds Option+~ (and Option+`) as a global macOS hotkey, so macOS takes the key before the terminal sees it: no keystroke reaches the terminal and macOS Zoom does not jump to the prompt. It needs no Accessibility permission. The same helper also does the speaking, with the Spoken Content voice kept loaded, so speech starts in milliseconds rather than the ~0.6 s the `say` command takes to start; the voice and rate are read once when the session starts. With several sessions open, the one you used last reads. Turn it off with the "Global Option+~ hotkey" setting in `/config`.
+Nothing to set up on macOS with Xcode or its command line tools (`xcode-select --install`). On first use the mod builds a small helper (`helper/hotkey.swift`, with `swiftc`) into `~/.claude/read-aloud/bin/` and runs it for the session's life. It holds Option+~ (and Option+`) as a global macOS hotkey, so macOS takes the key before the terminal sees it: no keystroke reaches the terminal and macOS Zoom does not jump to the prompt. It needs no Accessibility permission. The same helper also does the speaking, with the Spoken Content voice kept loaded, so speech starts in milliseconds rather than the ~0.6 s a fresh `say` process takes to start; the voice and rate are read once when the session starts. With several sessions open, the one you used last reads. The "Global Option+~ hotkey" setting in `/config` turns the hotkey off (speech keeps working from the bar's buttons). The helper is the only way the mod speaks, so without Xcode tools it stays silent.
 
 ## License
 

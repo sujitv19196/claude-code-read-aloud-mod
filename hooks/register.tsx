@@ -14,12 +14,10 @@ import type { ReadAloudCursor } from '../types'
 
 const auto = atom({ plugin: 'read-aloud', key: 'auto' } as const, false)
 const cursor = atom({ plugin: 'read-aloud', key: 'cursor' } as const, null as ReadAloudCursor)
-const speaking = atom({ plugin: 'read-aloud', key: 'speaking' } as const, false)
 // Multiplier on the macOS Spoken Content rate, stepped by 0.25 like macOS; kept across sessions in $.store.
 const speed = atom({ plugin: 'read-aloud', key: 'speed' } as const, 1)
 const SPEED_MIN = 0.5
 const SPEED_MAX = 3
-const SAY_DEFAULT_WPM = 175
 
 type Item = { id: string; kind: string; text: string; visible: boolean }
 
@@ -77,9 +75,8 @@ function describeQuestions(questions: unknown[]): string {
 // Module variables restart on a reload; the transcript re-captures as it redraws.
 const items = new Map<string, Item>()
 const announced = new Set<string>()
-const mem: { pos: number; current: AbortController | undefined; statusText: string } = {
+const mem: { pos: number; statusText: string } = {
   pos: -1,
-  current: undefined,
   statusText: '',
 }
 const cfg = {
@@ -115,22 +112,18 @@ function clean(text: string): string {
 }
 
 function stop($: EngineInterface) {
-  if (mem.current && hs.ready && hs.speakingId >= 0) {
-    hs.speakingId = -1
-    void $.fs.write(hs.reqPath, JSON.stringify({ id: ++hs.nextId, stop: true })).catch(() => undefined)
-  }
-  mem.current?.abort()
-  mem.current = undefined
-  void update($, speaking, () => false)
+  if (hs.speakingId < 0) return
+  hs.speakingId = -1
+  void helperRequest($, { id: ++hs.nextId, stop: true })
 }
 
-// The voice and rate macOS uses for Spoken Content (System Settings → Accessibility →
-// Spoken Content), read fresh at most every 5 s so a change there is picked up.
-type SystemSpeech = { voice?: string; rate?: number }
-const sys: { loaded: boolean; value: SystemSpeech } = { loaded: false, value: {} }
+// Speech is done by the helper (helper/hotkey.swift), which keeps the Spoken Content system voice
+// loaded. The mod passes the rate: Spoken Content's (System Settings → Accessibility → Spoken
+// Content), read once per session, times the speed buttons' multiplier.
+const sys: { loaded: boolean; rate: number | undefined } = { loaded: false, rate: undefined }
 const NS_DEFAULT_WPM = 175 // NSSpeechSynthesizer's own rate when none is set
 
-// The helper process (helper/hotkey.swift): holds Option+~ and speaks with a voice it keeps loaded.
+// The helper process: holds Option+~ and speaks.
 const hs: { ready: boolean; reqPath: string; nextId: number; speakingId: number } = {
   ready: false,
   reqPath: '',
@@ -138,96 +131,57 @@ const hs: { ready: boolean; reqPath: string; nextId: number; speakingId: number 
   speakingId: -1,
 }
 
-function parseSpeechPrefs(out: string): SystemSpeech {
-  const name = /SelectedVoiceName = (?:"((?:[^"\\]|\\.)*)"|([^;\n]+));/.exec(out)
-  const voice = (name?.[1] ?? name?.[2])?.trim() || undefined
+function parseSpeechRate(out: string): number | undefined {
   const id = /SelectedVoiceID = "?(-?\d+)"?;/.exec(out)?.[1]
   const creator = /SelectedVoiceCreator = "?(-?\d+)"?;/.exec(out)?.[1]
+  if (!id || !creator) return undefined
+  const u32 = (n: string) => ((Number(n) % 4294967296) + 4294967296) % 4294967296
+  const want = `${u32(creator)}:${u32(id)}`
   let rate: number | undefined
-  if (id && creator) {
-    const u32 = (n: string) => ((Number(n) % 4294967296) + 4294967296) % 4294967296
-    const want = `${u32(creator)}:${u32(id)}`
-    for (const m of out.matchAll(/\(\s*(-?\d+),\s*(-?\d+),\s*(\d+(?:\.\d+)?)\s*\)/g)) {
-      if (`${u32(m[1] ?? '')}:${u32(m[2] ?? '')}` === want) rate = Math.round(Number(m[3]))
-    }
+  for (const m of out.matchAll(/\(\s*(-?\d+),\s*(-?\d+),\s*(\d+(?:\.\d+)?)\s*\)/g)) {
+    if (`${u32(m[1] ?? '')}:${u32(m[2] ?? '')}` === want) rate = Math.round(Number(m[3]))
   }
-  return { voice, rate }
+  return rate
 }
 
-// Read once, when the session starts: the voice and rate of macOS Spoken Content.
-async function systemSpeech($: EngineInterface): Promise<SystemSpeech> {
-  if (sys.loaded) return sys.value
+async function systemRate($: EngineInterface): Promise<number | undefined> {
+  if (sys.loaded) return sys.rate
   sys.loaded = true
   try {
     const r = await $.process.run(['defaults', 'read', 'com.apple.speech.voice.prefs'], { timeoutMs: 5000 })
-    if (r.exitCode === 0) sys.value = parseSpeechPrefs(r.stdout)
+    if (r.exitCode === 0) sys.rate = parseSpeechRate(r.stdout)
   } catch {
-    // not macOS, or defaults unavailable: keep the synthesizer's own default
+    // defaults unavailable: the synthesizer's own rate
   }
-  return sys.value
+  return sys.rate
 }
 
 async function helperRequest($: EngineInterface, req: Record<string, unknown>) {
   await $.fs.write(hs.reqPath, JSON.stringify(req)).catch(() => undefined)
 }
 
-async function speakViaHelper($: EngineInterface, text: string) {
-  const os = await systemSpeech($)
-  const mult = await read($, speed)
-  const base = cfg.rate || os.rate || NS_DEFAULT_WPM
-  const id = ++hs.nextId
-  hs.speakingId = id
-  await helperRequest($, { id, text, rate: Math.round(base * mult), voice: cfg.voice ?? null })
+function helperDone(id: number) {
+  if (id === hs.speakingId) hs.speakingId = -1
 }
 
-function helperDone($: EngineInterface, id: number) {
-  if (id !== hs.speakingId) return
-  hs.speakingId = -1
-  mem.current = undefined
-  void update($, speaking, () => false)
+async function speakViaHelper($: EngineInterface, id: number, text: string) {
+  const base = cfg.rate || (await systemRate($)) || NS_DEFAULT_WPM
+  const mult = await read($, speed)
+  if (id !== hs.speakingId) return // stopped or replaced meanwhile
+  await helperRequest($, { id, text, rate: Math.round(base * mult), voice: cfg.voice ?? null })
 }
 
 function speak($: EngineInterface, raw: string) {
   const text = clean(raw)
   stop($)
   if (!text) return
-  if (hs.ready) {
-    mem.current = new AbortController() // marks "speaking" for toggle; the helper says when it is done
-    void update($, speaking, () => true)
-    void speakViaHelper($, text)
+  if (!hs.ready) {
+    $.ui.toast('read-aloud: the speech helper is not running yet (it builds on first use; needs Xcode command line tools)')
     return
   }
-  const ac = new AbortController()
-  mem.current = ac
-  void update($, speaking, () => true)
-  const done = () => {
-    if (mem.current === ac) {
-      mem.current = undefined
-      void update($, speaking, () => false)
-    }
-  }
-  void (async () => {
-    const os = await systemSpeech($)
-    if (ac.signal.aborted) return
-    const voice = cfg.voice ?? os.voice
-    const mult = await read($, speed)
-    const base = cfg.rate || os.rate
-    const rate = mult === 1 ? base : Math.round((base || SAY_DEFAULT_WPM) * mult)
-    const spoken = rate ? `[[rate ${rate}]] ${text}` : text
-    try {
-      await $.audio.speak(spoken, { voice, signal: ac.signal })
-    } catch (err) {
-      if (ac.signal.aborted) return
-      if (voice) {
-        // e.g. a Siri voice that the say command cannot use: fall back to the default voice
-        try {
-          await $.audio.speak(spoken, { signal: ac.signal })
-          return
-        } catch {}
-      }
-      if (!ac.signal.aborted) $.ui.toast(`read-aloud: ${String((err as Error)?.message ?? err)}`)
-    }
-  })().finally(done)
+  const id = ++hs.nextId
+  hs.speakingId = id
+  void speakViaHelper($, id, text)
 }
 
 function record(id: string, kind: string, text: string, visible: boolean) {
@@ -334,9 +288,9 @@ async function pollTrigger($: EngineInterface) {
 
 function helperLine($: EngineInterface, line: string) {
   const [word, arg] = line.trim().split(/\s+/)
-  if (word === 'registered' || word === 'busy') hs.ready = true
+  if (word === 'ready' || word === 'registered' || word === 'busy') hs.ready = true
   else if (word === 'pressed') void handlePress($, Number(arg))
-  else if (word === 'done') helperDone($, Number(arg))
+  else if (word === 'done') helperDone(Number(arg))
 }
 
 async function buildHelper($: EngineInterface): Promise<string | undefined> {
@@ -364,11 +318,21 @@ async function startHotkey($: EngineInterface) {
   const bin = await buildHelper($)
   if (!bin) return
   hs.reqPath = `${ext.home}/.claude/read-aloud/speak/${ext.mine}.json`
-  const child = $.process.spawn({ argv: [bin, `${ext.home}/.claude/read-aloud/trigger`, hs.reqPath] })
+  const argv = [bin, `${ext.home}/.claude/read-aloud/trigger`, hs.reqPath]
+  if (!cfg.globalHotkey) argv.push('--no-hotkey')
+  const child = $.process.spawn({ argv })
   // The loop is the helper's life: it ends with the session or when the mod reloads.
   let pending = ''
+  let isClean = false
   try {
-    for await (const piece of child) {
+    const it = child[Symbol.asyncIterator]()
+    for (;;) {
+      const step = await it.next()
+      if (step.done) {
+        isClean = step.value?.code === 0 // the helper exits 0 only when its session is ending
+        break
+      }
+      const piece = step.value
       if (!('text' in piece) || piece.stream !== 'stdout') continue
       pending += piece.text
       const lines = pending.split('\n')
@@ -376,7 +340,7 @@ async function startHotkey($: EngineInterface) {
       for (const line of lines) helperLine($, line)
     }
   } finally {
-    hs.ready = false
+    if (!isClean) hs.ready = false
   }
 }
 
@@ -385,13 +349,13 @@ async function startTriggerWatch($: EngineInterface) {
   ext.mine = await $.session.id()
   if (!ext.home) return
   ext.seen = await triggerMtime($)
-  void systemSpeech($) // read the Spoken Content voice and rate once, now
+  void systemRate($) // read the Spoken Content rate once, now
   await claimActive($)
   ext.tick?.cancel()
   ext.tick = $.clock.every(POLL_MS, () => {
     void pollTrigger($)
   })
-  if (cfg.globalHotkey) void startHotkey($).catch(() => undefined)
+  void startHotkey($).catch(() => undefined)
 }
 
 async function toggleAuto($: EngineInterface) {
@@ -402,7 +366,7 @@ async function toggleAuto($: EngineInterface) {
 
 // Option+~: stop if talking; else the mouse selection if there is one; else the last reply.
 async function toggle($: EngineInterface): Promise<string> {
-  if (mem.current) {
+  if (hs.speakingId >= 0) {
     stop($)
     return 'Stopped.'
   }
@@ -623,18 +587,14 @@ export const register: Register = (on, options) => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const isAuto = await read($, auto)
     const cur = await read($, cursor)
-    // The bar does not read `speaking`: a press must not redraw it, since a redraw moves the
-    // terminal cursor and macOS Zoom follows the cursor.
     const mult = await read($, speed)
     return (
       <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
         <Text dimColor>Read aloud</Text>
-        {/* Option+~ presses this from the prompt: iTerm2 sends Esc r for it, and ~/.claude/keybindings.json binds
-            meta+r to app:cycleDiffBase, which has no engine handler outside the diff panel. */}
+        {/* Option+~ reaches toggle() through the helper's global hotkey; this button is for the mouse. */}
         <Button
           key="toggle"
           plain
-          action="app:cycleDiffBase"
           label="opt+~ read/stop"
           onPress={() => {
             void toggle($)

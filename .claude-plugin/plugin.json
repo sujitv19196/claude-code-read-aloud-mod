@@ -7,7 +7,7 @@
     "voice": {
       "type": "string",
       "title": "Voice",
-      "description": "Override voice (exact macOS voice name). Empty follows macOS Spoken Content's system voice.",
+      "description": "Override voice (exact macOS voice name). Empty uses the Spoken Content system voice.",
       "default": ""
     },
     "rate": {
@@ -55,7 +55,7 @@
     "globalHotkey": {
       "type": "boolean",
       "title": "Global Option+~ hotkey",
-      "description": "macOS: hold Option+~ (and Option+`) system-wide with a small helper the mod builds with swiftc, so the terminal never sees the key.",
+      "description": "macOS: hold Option+~ (and Option+`) system-wide, so the terminal never sees the key. Off: use the bar's read/stop button.",
       "default": true
     }
   },
