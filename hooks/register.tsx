@@ -246,7 +246,8 @@ function readScreen($: EngineInterface) {
 // Option+` / Option+~ is a global macOS hotkey held by helper/hotkey.swift, which the mod builds on
 // first use and runs for the session's life. macOS takes the key before the terminal sees it, so
 // Zoom has no keystroke to follow. The helper writes ~/.claude/read-aloud/trigger; every session
-// polls the file, and only the session the person last used (named in .../active) answers.
+// polls the file. A session that is speaking stops; otherwise only the session whose window had
+// the focus last (named in .../active, see focus.tsx) answers, and only if no session was speaking.
 const ext: { home: string; mine: string; seen: number; lastPress: number; tick: { cancel: () => void } | undefined } = {
   home: '',
   mine: '',
@@ -255,6 +256,16 @@ const ext: { home: string; mine: string; seen: number; lastPress: number; tick: 
   tick: undefined,
 }
 const POLL_MS = 150
+// Presses this close together are one press: the same press arrives over stdout and the trigger
+// file, and helpers built before hotkey.lock each fire their own copy with their own time.
+const SAME_PRESS_MS = 250
+
+// "<ms>" or "<ms> busy" (some session was speaking at the press), from the trigger file or the
+// helper's "pressed" line.
+function parsePress(text: string): { at: number; isBusy: boolean } {
+  const [ms, flag] = text.trim().split(/\s+/)
+  return { at: Number(ms), isBusy: flag === 'busy' }
+}
 
 async function claimActive($: EngineInterface) {
   if (!ext.home || !ext.mine) return
@@ -266,13 +277,16 @@ async function triggerMtime($: EngineInterface): Promise<number> {
   return st?.mtimeMs ?? 0
 }
 
-// One press can arrive twice (this session's helper prints it, and the trigger file changes):
-// each press carries its time, and a time already handled is ignored.
-async function handlePress($: EngineInterface, at: number) {
-  if (!(at > ext.lastPress)) return
+// Every session sees every press. One press can arrive twice (this session's helper prints it,
+// and the trigger file changes): each press carries its time, and a press already handled is ignored.
+async function handlePress($: EngineInterface, at: number, isBusy: boolean) {
+  if (!(at >= ext.lastPress + SAME_PRESS_MS)) return
   ext.lastPress = at
+  // The key silences whichever window is talking, focused or not.
+  if (hs.speakingId >= 0) return stop($)
   const owner = await $.fs.read(`${ext.home}/.claude/read-aloud/active`).catch(() => '')
   if (typeof owner === 'string' && owner.trim() && owner.trim() !== ext.mine) return
+  if (isBusy) return // another session was speaking: it stops itself on this same press
   await toggle($)
 }
 
@@ -282,15 +296,18 @@ async function pollTrigger($: EngineInterface) {
   if (at <= ext.seen) return
   ext.seen = at
   const text = await $.fs.read(`${ext.home}/.claude/read-aloud/trigger`).catch(() => '')
-  const pressedAt = Number(String(text).trim())
-  if (pressedAt > 0) await handlePress($, pressedAt)
+  const press = parsePress(String(text))
+  if (press.at > 0) await handlePress($, press.at, press.isBusy)
 }
 
 function helperLine($: EngineInterface, line: string) {
-  const [word, arg] = line.trim().split(/\s+/)
+  const [word = '', ...rest] = line.trim().split(/\s+/)
+  const arg = rest.join(' ')
   if (word === 'ready' || word === 'registered' || word === 'busy') hs.ready = true
-  else if (word === 'pressed') void handlePress($, Number(arg))
-  else if (word === 'done') helperDone(Number(arg))
+  else if (word === 'pressed') {
+    const press = parsePress(arg)
+    if (press.at > 0) void handlePress($, press.at, press.isBusy)
+  } else if (word === 'done') helperDone(Number(arg))
 }
 
 async function buildHelper($: EngineInterface): Promise<string | undefined> {
@@ -486,6 +503,14 @@ export const register: Register = (on, options) => {
     return { text, isTextDisplayOnly: true }
   })
 
+  // focus.tsx posts when this session's terminal window gains the focus.
+  on('ui.message', ($, e, next) => {
+    if (e.module.endsWith('focus.tsx') && (e.data as { focused?: unknown } | null)?.focused === true) {
+      void claimActive($)
+    }
+    return next(e)
+  })
+
   on('prompt.submit', ($, e, next) => {
     stop($) // new prompt: stop talking over the person
     void claimActive($)
@@ -584,13 +609,16 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
-    const { Box, Text, Button } = $.ui.resolve(e)
+    const els = $.ui.resolve(e)
+    const { Box, Text, Button } = els
+    const Client = 'Client' in els ? els.Client : undefined // terminal and desktop only
     const isAuto = await read($, auto)
     const cur = await read($, cursor)
     const mult = await read($, speed)
     return (
       <Box flexDirection="row" flexWrap="wrap" columnGap={2}>
-        <Text dimColor>Read aloud</Text>
+        {/* Where the surface has a Client it draws the label and reports the window's focus. */}
+        {Client ? <Client key="focus" module="./focus.tsx" /> : <Text dimColor>Read aloud</Text>}
         {/* Option+~ reaches toggle() through the helper's global hotkey; this button is for the mouse. */}
         <Button
           key="toggle"

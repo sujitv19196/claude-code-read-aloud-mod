@@ -4,10 +4,12 @@
 //
 // Hotkey: registered with Carbon's RegisterEventHotKey, so macOS takes the key before
 // any app sees it: the terminal gets no keystroke and macOS Zoom does not jump to the
-// prompt. Needs no Accessibility permission. Each press writes its time to the trigger
-// file (every session with the mod watches it; the one used last answers) and prints
-// "pressed <ms>" to this session at once. Only one process can hold a hotkey, so a
-// second session's helper waits and takes over when the first one exits.
+// prompt. Needs no Accessibility permission. Each press writes "<ms>" or "<ms> busy" to the
+// trigger file (every session with the mod watches it; the one whose window had the focus
+// last answers) and prints "pressed <ms>[ busy]" to this session at once. "busy" means some
+// session's helper was speaking at the press, so the press is a stop. macOS lets several
+// processes register one hotkey and fires them all, so the helpers take a lock
+// (hotkey.lock): one holds the key, the others wait and take over when it exits.
 //
 // Speech: one synthesizer, loaded once, so speaking starts in milliseconds instead of
 // the ~600 ms `say` takes to start. The mod writes JSON requests to the request file:
@@ -25,6 +27,7 @@ let home = NSHomeDirectory()
 let triggerPath = args.count > 1 ? args[1] : home + "/.claude/read-aloud/trigger"
 let requestPath = args.count > 2 ? args[2] : home + "/.claude/read-aloud/speak/default.json"
 let parent = getppid()
+let stateDir = (triggerPath as NSString).deletingLastPathComponent
 
 func emit(_ line: String) {
   print(line)
@@ -36,13 +39,32 @@ func ensureDir(_ path: String) {
   try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
 }
 
+// MARK: locks
+// flock locks are let go when their process exits, so a session that dies leaves none behind.
+
+func openLock(_ name: String) -> Int32 {
+  ensureDir(stateDir + "/" + name)
+  return open(stateDir + "/" + name, O_CREAT | O_RDWR, 0o600)
+}
+
+// Each helper holds speaking.lock shared while its voice is speaking.
+let speakingLock = openLock("speaking.lock")
+
+func anyHelperSpeaking() -> Bool {
+  let fd = openLock("speaking.lock")
+  guard fd >= 0 else { return false }
+  defer { close(fd) } // closing lets go of the probe's lock
+  return flock(fd, LOCK_EX | LOCK_NB) != 0
+}
+
 // MARK: hotkey
 
 func fire() {
   let ms = Int(Date().timeIntervalSince1970 * 1000)
+  let line = anyHelperSpeaking() ? "\(ms) busy" : "\(ms)"
   ensureDir(triggerPath)
-  try? "\(ms)\n".write(toFile: triggerPath, atomically: true, encoding: .utf8)
-  emit("pressed \(ms)")
+  try? "\(line)\n".write(toFile: triggerPath, atomically: true, encoding: .utf8)
+  emit("pressed \(line)")
 }
 
 var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
@@ -52,8 +74,11 @@ InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
 }, 1, &spec, nil, nil)
 
 var held: [EventHotKeyRef] = []
+var hotkeyLock: Int32 = -1
 
 func register() -> Bool {
+  if hotkeyLock < 0 { hotkeyLock = openLock("hotkey.lock") }
+  guard hotkeyLock >= 0, flock(hotkeyLock, LOCK_EX | LOCK_NB) == 0 else { return false }
   for (i, mods) in [optionKey, optionKey | shiftKey].enumerated() {
     var ref: EventHotKeyRef?
     let id = EventHotKeyID(signature: OSType(0x5241_4C44), id: UInt32(i + 1)) // 'RALD'
@@ -61,6 +86,7 @@ func register() -> Bool {
     guard status == noErr, let ref else {
       held.forEach { UnregisterEventHotKey($0) }
       held = []
+      flock(hotkeyLock, LOCK_UN)
       return false
     }
     held.append(ref)
@@ -93,15 +119,27 @@ final class Speaker: NSObject, NSSpeechSynthesizerDelegate {
     synth.delegate = self
     if let rate, rate > 0 { synth.rate = Float(rate) }
     current = id
-    if !synth.startSpeaking(text) { emit("done \(id)") }
+    if synth.startSpeaking(text) {
+      flock(speakingLock, LOCK_SH)
+    } else {
+      finished()
+    }
   }
 
   func stop() {
     if synth.isSpeaking { synth.stopSpeaking() }
   }
 
-  func speechSynthesizer(_ sender: NSSpeechSynthesizer, didFinishSpeaking finishedSpeaking: Bool) {
+  func finished() {
+    flock(speakingLock, LOCK_UN)
     emit("done \(current)")
+  }
+
+  func speechSynthesizer(_ sender: NSSpeechSynthesizer, didFinishSpeaking finishedSpeaking: Bool) {
+    // An utterance replaced by the next one reports its end late, while the next is already
+    // speaking: that is not the end of `current`.
+    if sender !== synth || sender.isSpeaking { return }
+    finished()
   }
 }
 
